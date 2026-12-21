@@ -1,4 +1,4 @@
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
@@ -9,12 +9,17 @@ describe('Health endpoints (e2e)', () => {
 
   beforeEach(async () => {
     process.env.DATABASE_URL ??= 'postgresql://test:test@127.0.0.1:5432/test';
+    process.env.JWT_ACCESS_SECRET ??= 'test-access-secret';
+    process.env.JWT_REFRESH_SECRET ??= 'test-refresh-secret';
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
 
     const application = moduleFixture.createNestApplication();
+    application.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
+    );
     await application.init();
     app = application;
   });
