@@ -1,0 +1,72 @@
+enum DocumentType {
+  DEED
+  KHATIAN
+  PORCHA
+  MUTATION
+  TAX_RECEIPT
+  MOUZA_MAP
+  SUCCESSION_CERTIFICATE
+  COURT_ORDER
+  LEASE
+  ACQUISITION_NOTICE
+  OTHER
+  UNKNOWN
+}
+
+enum DocumentStatus {
+  UPLOADED
+  SCANNING
+  QUARANTINED
+  QUEUED
+  PROCESSING
+  NEEDS_REVIEW
+  COMPLETED
+  FAILED
+}
+
+model Document {
+  id                  String                @id @default(uuid(7)) @db.Uuid
+  workspaceId         String                @db.Uuid
+  workspace           Workspace             @relation(fields: [workspaceId], references: [id])
+  landCaseId          String?               @db.Uuid
+  landCase            LandCase?             @relation(fields: [landCaseId], references: [id], onDelete: SetNull)
+  uploadedById        String                @db.Uuid
+  uploadedBy          User                  @relation(fields: [uploadedById], references: [id])
+  type                DocumentType          @default(UNKNOWN)
+  status              DocumentStatus        @default(UPLOADED)
+  fileName            String
+  mimeType            String
+  sizeBytes           Int
+  sha256              String
+  storageKey          String                @unique
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  deletedAt           DateTime?
+  documentPages       DocumentPage[]
+  processingJobs      ProcessingJob[]
+  extractions         Extraction[]
+  explanations        DocumentExplanation[]
+  comparisonDocuments ComparisonDocument[]
+
+  @@unique([workspaceId, sha256])
+  @@index([workspaceId])
+  @@index([landCaseId])
+  @@index([uploadedById])
+  @@map("document")
+}
+
+model DocumentPage {
+  id         String      @id @default(uuid(7)) @db.Uuid
+  documentId String      @db.Uuid
+  document   Document    @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  pageNo     Int
+  imageKey   String
+  width      Int?
+  height     Int?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  ocrResults OcrResult[]
+
+  @@unique([documentId, pageNo])
+  @@map("document_page")
+}

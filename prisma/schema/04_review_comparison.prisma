@@ -1,0 +1,78 @@
+enum Severity {
+  INFO
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum FindingStatus {
+  OPEN
+  EXPLAINED
+  RESOLVED
+  DISMISSED
+}
+
+model FieldCorrection {
+  id            String         @id @default(uuid(7)) @db.Uuid
+  fieldId       String         @db.Uuid
+  field         ExtractedField @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  correctedById String         @db.Uuid
+  correctedBy   User           @relation(fields: [correctedById], references: [id])
+  oldValue      String?
+  newValue      String?
+  reason        String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([fieldId])
+  @@index([correctedById])
+  @@map("field_correction")
+}
+
+model Comparison {
+  id                  String               @id @default(uuid(7)) @db.Uuid
+  workspaceId         String               @db.Uuid
+  workspace           Workspace            @relation(fields: [workspaceId], references: [id])
+  landCaseId          String?              @db.Uuid
+  landCase            LandCase?            @relation(fields: [landCaseId], references: [id], onDelete: SetNull)
+  rulesVersion        String
+  summary             String?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  comparisonDocuments ComparisonDocument[]
+  findings            Finding[]
+
+  @@index([workspaceId])
+  @@index([landCaseId])
+  @@map("comparison")
+}
+
+model ComparisonDocument {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  comparisonId String     @db.Uuid
+  comparison   Comparison @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+  documentId   String     @db.Uuid
+  document     Document   @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@unique([comparisonId, documentId])
+  @@index([documentId])
+  @@map("comparison_document")
+}
+
+model Finding {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  comparisonId String        @db.Uuid
+  comparison   Comparison    @relation(fields: [comparisonId], references: [id], onDelete: Cascade)
+  category     String
+  severity     Severity
+  status       FindingStatus @default(OPEN)
+  description  String
+  evidence     Json
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([comparisonId])
+  @@map("finding")
+}

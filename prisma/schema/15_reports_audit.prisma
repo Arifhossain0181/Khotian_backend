@@ -1,0 +1,39 @@
+model Report {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  workspaceId   String    @db.Uuid
+  workspace     Workspace @relation(fields: [workspaceId], references: [id])
+  landCaseId    String?   @db.Uuid
+  landCase      LandCase? @relation(fields: [landCaseId], references: [id], onDelete: SetNull)
+  createdById   String    @db.Uuid
+  createdBy     User      @relation(fields: [createdById], references: [id])
+  title         String
+  storageKey    String?
+  inputSnapshot Json
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([workspaceId])
+  @@index([landCaseId])
+  @@index([createdById])
+  @@map("report")
+}
+
+model AuditLog {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  workspaceId String?    @db.Uuid
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  actorId     String?    @db.Uuid
+  actor       User?      @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action      String
+  entityType  String
+  entityId    String?    @db.Uuid
+  ip          String?
+  metadata    Json?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([workspaceId])
+  @@index([actorId])
+  @@index([entityType, entityId])
+  @@map("audit_log")
+}

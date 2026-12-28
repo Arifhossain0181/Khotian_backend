@@ -1,0 +1,106 @@
+enum Role {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  REVIEWER
+  MEMBER
+  VIEWER
+}
+
+model User {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  email            String            @unique
+  phone            String?           @unique
+  name             String
+  passwordHash     String
+  role             Role              @default(USER)
+  status           UserStatus        @default(ACTIVE)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  deletedAt        DateTime?
+  sessions         Session[]
+  workspaceMembers WorkspaceMember[]
+  documents        Document[]
+  fieldCorrections FieldCorrection[]
+  reports          Report[]
+  auditLogs        AuditLog[]
+
+  @@map("user")
+}
+
+model Session {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  userId           String    @db.Uuid
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokenHash String    @unique
+  familyId         String    @db.Uuid
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("session")
+}
+
+model Workspace {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  name             String
+  slug             String            @unique
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  deletedAt        DateTime?
+  workspaceMembers WorkspaceMember[]
+  landCases        LandCase[]
+  documents        Document[]
+  comparisons      Comparison[]
+  reports          Report[]
+  auditLogs        AuditLog[]
+
+  @@map("workspace")
+}
+
+model WorkspaceMember {
+  id          String        @id @default(uuid(7)) @db.Uuid
+  workspaceId String        @db.Uuid
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String        @db.Uuid
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role        WorkspaceRole @default(MEMBER)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@unique([workspaceId, userId])
+  @@index([workspaceId])
+  @@index([userId])
+  @@map("workspace_member")
+}
+
+model LandCase {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  workspaceId String       @db.Uuid
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id])
+  title       String
+  note        String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  deletedAt   DateTime?
+  documents   Document[]
+  comparisons Comparison[]
+  reports     Report[]
+
+  @@index([workspaceId])
+  @@map("land_case")
+}

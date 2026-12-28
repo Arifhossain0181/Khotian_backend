@@ -1,9 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import type { AccessTokenPayload, AuthenticatedUser } from '../auth.types.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import type { AccessTokenPayload, AuthenticatedUser } from '../auth.types.js';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
@@ -20,18 +20,30 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
 
   async validate(payload: AccessTokenPayload): Promise<AuthenticatedUser> {
     if (payload.type !== 'access') {
-      throw new Error('Invalid token type');
+      throw new UnauthorizedException('Invalid token type');
     }
 
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, email: true, role: true, name: true },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        name: true,
+        status: true,
+        deletedAt: true,
+      },
     });
 
-    if (!user) {
-      throw new Error('User not found');
+    if (!user || user.deletedAt || user.status !== 'ACTIVE') {
+      throw new UnauthorizedException('User not found or inactive');
     }
 
-    return user;
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+    };
   }
 }

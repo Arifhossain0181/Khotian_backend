@@ -1,26 +1,43 @@
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
-import { vi } from 'vitest';
-import { AuthService } from './auth.service.js';
-import { PrismaService } from '../prisma/prisma.service.js';
-import { ConfigService } from '@nestjs/config';
 import bcrypt from 'bcryptjs';
+import { vi } from 'vitest';
 import { Prisma } from '../generated/prisma/client.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { AuthService } from './auth.service.js';
 
 describe('AuthService', () => {
-  const prisma = {
+  const tx = {
     user: {
       create: vi.fn(),
+    },
+    workspace: {
+      create: vi.fn(),
+    },
+    workspaceMember: {
+      create: vi.fn(),
+    },
+  };
+
+  const prisma = {
+    user: {
+      create: tx.user.create,
       findUnique: vi.fn(),
     },
-    refreshSession: {
+    session: {
       create: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-    $transaction: vi.fn(),
+    $transaction: vi.fn(async (arg: unknown) => {
+      if (typeof arg === 'function') {
+        return (arg as (client: typeof tx) => Promise<unknown>)(tx);
+      }
+      return Promise.all(arg as Promise<unknown>[]);
+    }),
   };
 
   const config = {
@@ -51,14 +68,16 @@ describe('AuthService', () => {
     service = moduleRef.get(AuthService);
   });
 
-  it('registers a user and returns tokens', async () => {
-    prisma.user.create.mockResolvedValue({
+  it('registers a user, creates default workspace, and returns tokens', async () => {
+    tx.user.create.mockResolvedValue({
       id: 'u1',
       email: 'a@example.com',
       name: 'Alice',
       role: 'USER',
     });
-    prisma.refreshSession.create.mockResolvedValue({ id: 's1' });
+    tx.workspace.create.mockResolvedValue({ id: 'w1' });
+    tx.workspaceMember.create.mockResolvedValue({ id: 'wm1' });
+    prisma.session.create.mockResolvedValue({ id: 's1' });
 
     const result = await service.register({
       name: 'Alice',
@@ -66,14 +85,18 @@ describe('AuthService', () => {
       password: 'password123',
     });
 
-    expect(prisma.user.create).toHaveBeenCalled();
+    expect(tx.user.create).toHaveBeenCalled();
+    expect(tx.workspace.create).toHaveBeenCalled();
+    expect(tx.workspaceMember.create).toHaveBeenCalledWith({
+      data: { workspaceId: 'w1', userId: 'u1', role: 'OWNER' },
+    });
     expect(result.user.email).toBe('a@example.com');
     expect(result.tokens.accessToken).toBeTypeOf('string');
     expect(result.tokens.refreshToken).toBeTypeOf('string');
   });
 
   it('rejects duplicate email on register', async () => {
-    prisma.user.create.mockRejectedValue(
+    tx.user.create.mockRejectedValue(
       new Prisma.PrismaClientKnownRequestError('dup', {
         code: 'P2002',
         clientVersion: '7.10.1',
@@ -81,12 +104,32 @@ describe('AuthService', () => {
     );
 
     await expect(
-      service.register({ name: 'A', email: 'a@example.com', password: 'password123' }),
+      service.register({
+        name: 'A',
+        email: 'a@example.com',
+        password: 'password123',
+      }),
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('rejects invalid login', async () => {
     prisma.user.findUnique.mockResolvedValue(null);
+    await expect(
+      service.login({ email: 'a@example.com', password: 'password123' }),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('rejects suspended or deleted user login', async () => {
+    const passwordHash = await bcrypt.hash('password123', 4);
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'u1',
+      email: 'a@example.com',
+      name: 'Alice',
+      role: 'USER',
+      status: 'SUSPENDED',
+      deletedAt: null,
+      passwordHash,
+    });
     await expect(
       service.login({ email: 'a@example.com', password: 'password123' }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
@@ -99,9 +142,11 @@ describe('AuthService', () => {
       email: 'a@example.com',
       name: 'Alice',
       role: 'USER',
+      status: 'ACTIVE',
+      deletedAt: null,
       passwordHash,
     });
-    prisma.refreshSession.create.mockResolvedValue({ id: 's1' });
+    prisma.session.create.mockResolvedValue({ id: 's1' });
 
     const result = await service.login({
       email: 'a@example.com',
@@ -110,5 +155,25 @@ describe('AuthService', () => {
 
     expect(result.user.id).toBe('u1');
     expect(result.tokens.accessToken).toBeTruthy();
+  });
+
+  it('revokes entire token family if a revoked refresh token is replayed', async () => {
+    prisma.session.findUnique.mockResolvedValue({
+      id: 's1',
+      userId: 'u1',
+      familyId: 'fam-1',
+      refreshTokenHash: 'abc',
+      expiresAt: new Date(Date.now() + 60_000),
+      revokedAt: new Date(),
+    });
+
+    await expect(
+      service.refresh('u1', 's1', 'raw-token'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+
+    expect(prisma.session.updateMany).toHaveBeenCalledWith({
+      where: { familyId: 'fam-1', revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
   });
 });

@@ -1,0 +1,101 @@
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+enum FieldReviewStatus {
+  UNREVIEWED
+  CONFIRMED
+  CORRECTED
+  REJECTED
+}
+
+model ProcessingJob {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  documentId     String    @db.Uuid
+  document       Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  kind           String
+  status         JobStatus @default(PENDING)
+  idempotencyKey String    @unique
+  attempts       Int       @default(0)
+  error          String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([documentId])
+  @@map("processing_job")
+}
+
+model OcrResult {
+  id            String       @id @default(uuid(7)) @db.Uuid
+  pageId        String       @db.Uuid
+  page          DocumentPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  engine        String
+  engineVersion String
+  text          String
+  blocks        Json
+  confidence    Float?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([pageId])
+  @@map("ocr_result")
+}
+
+model Extraction {
+  id              String           @id @default(uuid(7)) @db.Uuid
+  documentId      String           @db.Uuid
+  document        Document         @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  version         Int
+  model           String
+  promptVersion   String
+  schemaVersion   String
+  payload         Json
+  inputTokens     Int?
+  outputTokens    Int?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  extractedFields ExtractedField[]
+
+  @@unique([documentId, version])
+  @@map("extraction")
+}
+
+model ExtractedField {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  extractionId     String            @db.Uuid
+  extraction       Extraction        @relation(fields: [extractionId], references: [id], onDelete: Cascade)
+  key              String
+  rawValue         String?
+  normalizedValue  String?
+  confidence       Float?
+  sourcePage       Int?
+  evidence         String?
+  reviewStatus     FieldReviewStatus @default(UNREVIEWED)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  fieldCorrections FieldCorrection[]
+
+  @@index([extractionId])
+  @@map("extracted_field")
+}
+
+model DocumentExplanation {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  documentId        String   @db.Uuid
+  document          Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  extractionVersion Int
+  language          String   @default("bn")
+  summary           String
+  citations         Json
+  missingFields     Json
+  disclaimer        String
+  model             String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([documentId])
+  @@map("document_explanation")
+}

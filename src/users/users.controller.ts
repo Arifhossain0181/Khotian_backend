@@ -1,18 +1,25 @@
-import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
-import { UsersService } from './users.service.js';
-import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
-import { RolesGuard } from '../common/guards/roles.guard.js';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { IsEnum } from 'class-validator';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { Role } from '../generated/prisma/enums.js';
-import { IsEnum } from 'class-validator';
+import { UsersService } from './users.service.js';
 
 class UpdateRoleDto {
   @IsEnum(Role)
   role!: Role;
 }
 
+@ApiTags('Users')
+@ApiBearerAuth()
 @Controller('users')
-@UseGuards(JwtAuthGuard, RolesGuard)
 export class UsersController {
   constructor(private readonly users: UsersService) {}
 
@@ -30,7 +37,10 @@ export class UsersController {
 
   @Patch(':id/role')
   @Roles(Role.ADMIN)
-  async setRole(@Param('id') id: string, @Body() body: UpdateRoleDto) {
+  async setRole(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: UpdateRoleDto,
+  ) {
     return { user: await this.users.setRole(id, body.role) };
   }
 }

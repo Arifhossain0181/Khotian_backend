@@ -9,9 +9,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { AuthenticatedUser, AccessTokenPayload, RefreshTokenPayload } from './auth.types.js';
-import type { RegisterDto } from './dto/register.dto.js';
+import type {
+  AccessTokenPayload,
+  AuthenticatedUser,
+  RefreshTokenPayload,
+} from './auth.types.js';
 import type { LoginDto } from './dto/login.dto.js';
+import type { RegisterDto } from './dto/register.dto.js';
 
 type TokenPair = {
   accessToken: string;
@@ -39,11 +43,32 @@ export class AuthService {
     const name = dto.name.trim();
     const passwordHash = await bcrypt.hash(dto.password, 12);
 
-    let user;
+    let user: AuthenticatedUser;
     try {
-      user = await this.prisma.user.create({
-        data: { email, name, passwordHash },
-        select: { id: true, email: true, role: true, name: true },
+      user = await this.prisma.$transaction(async (tx) => {
+        const createdUser = await tx.user.create({
+          data: { email, name, passwordHash },
+          select: { id: true, email: true, role: true, name: true },
+        });
+
+        const slug = `ws-${randomUUID().slice(0, 8)}`;
+        const workspace = await tx.workspace.create({
+          data: {
+            name: `${name} Workspace`,
+            slug,
+          },
+          select: { id: true },
+        });
+
+        await tx.workspaceMember.create({
+          data: {
+            workspaceId: workspace.id,
+            userId: createdUser.id,
+            role: 'OWNER',
+          },
+        });
+
+        return createdUser;
       });
     } catch (error) {
       if (
@@ -63,10 +88,18 @@ export class AuthService {
     const email = dto.email.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({
       where: { email },
-      select: { id: true, email: true, role: true, name: true, passwordHash: true },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        name: true,
+        passwordHash: true,
+        status: true,
+        deletedAt: true,
+      },
     });
 
-    if (!user) {
+    if (!user || user.deletedAt || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Invalid email or password');
     }
 
@@ -85,13 +118,18 @@ export class AuthService {
     return { user: safeUser, tokens };
   }
 
-  async refresh(userId: string, sessionId: string, refreshToken: string): Promise<TokenPair> {
-    const session = await this.prisma.refreshSession.findUnique({
+  async refresh(
+    userId: string,
+    sessionId: string,
+    refreshToken: string,
+  ): Promise<TokenPair> {
+    const session = await this.prisma.session.findUnique({
       where: { id: sessionId },
       select: {
         id: true,
         userId: true,
-        tokenHash: true,
+        familyId: true,
+        refreshTokenHash: true,
         expiresAt: true,
         revokedAt: true,
       },
@@ -100,14 +138,24 @@ export class AuthService {
     if (!session || session.userId !== userId) {
       throw new UnauthorizedException('Invalid refresh token');
     }
-    if (session.revokedAt || session.expiresAt <= new Date()) {
+
+    if (session.revokedAt) {
+      // Possible replay of a previously rotated refresh token: revoke the entire family.
+      await this.prisma.session.updateMany({
+        where: { familyId: session.familyId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      throw new UnauthorizedException('Refresh token is expired or revoked');
+    }
+
+    if (session.expiresAt <= new Date()) {
       throw new UnauthorizedException('Refresh token is expired or revoked');
     }
 
     const presentedHash = this.hashToken(refreshToken);
-    if (presentedHash !== session.tokenHash) {
-      await this.prisma.refreshSession.updateMany({
-        where: { id: session.id, revokedAt: null },
+    if (presentedHash !== session.refreshTokenHash) {
+      await this.prisma.session.updateMany({
+        where: { familyId: session.familyId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
       throw new UnauthorizedException('Invalid refresh token');
@@ -115,23 +163,38 @@ export class AuthService {
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, role: true, name: true },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        name: true,
+        status: true,
+        deletedAt: true,
+      },
     });
-    if (!user) {
+    if (!user || user.deletedAt || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    const next = await this.createSessionTokens(user);
+    const safeUser: AuthenticatedUser = {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+    };
+
+    const next = await this.createSessionTokens(safeUser, session.familyId);
     await this.prisma.$transaction([
-      this.prisma.refreshSession.update({
+      this.prisma.session.update({
         where: { id: session.id },
         data: { revokedAt: new Date() },
       }),
-      this.prisma.refreshSession.create({
+      this.prisma.session.create({
         data: {
           id: next.sessionId,
-          userId: user.id,
-          tokenHash: this.hashToken(next.refreshToken),
+          userId: safeUser.id,
+          familyId: next.familyId,
+          refreshTokenHash: this.hashToken(next.refreshToken),
           expiresAt: next.refreshExpiresAt,
         },
       }),
@@ -141,7 +204,7 @@ export class AuthService {
   }
 
   async logout(userId: string, sessionId: string): Promise<{ ok: true }> {
-    await this.prisma.refreshSession.updateMany({
+    await this.prisma.session.updateMany({
       where: { id: sessionId, userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
@@ -151,29 +214,49 @@ export class AuthService {
   async me(userId: string): Promise<AuthenticatedUser> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, role: true, name: true },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        name: true,
+        status: true,
+        deletedAt: true,
+      },
     });
-    if (!user) {
+    if (!user || user.deletedAt || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('User not found');
     }
-    return user;
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      name: user.name,
+    };
   }
 
   private async issueTokens(user: AuthenticatedUser): Promise<TokenPair> {
-    const issued = await this.createSessionTokens(user);
-    await this.prisma.refreshSession.create({
+    const issued = await this.createSessionTokens(user, randomUUID());
+    await this.prisma.session.create({
       data: {
         id: issued.sessionId,
         userId: user.id,
-        tokenHash: this.hashToken(issued.refreshToken),
+        familyId: issued.familyId,
+        refreshTokenHash: this.hashToken(issued.refreshToken),
         expiresAt: issued.refreshExpiresAt,
       },
     });
-    return { accessToken: issued.accessToken, refreshToken: issued.refreshToken };
+    return {
+      accessToken: issued.accessToken,
+      refreshToken: issued.refreshToken,
+    };
   }
 
-  private async createSessionTokens(user: AuthenticatedUser): Promise<{
+  private async createSessionTokens(
+    user: AuthenticatedUser,
+    familyId: string,
+  ): Promise<{
     sessionId: string;
+    familyId: string;
     accessToken: string;
     refreshToken: string;
     refreshExpiresAt: Date;
@@ -193,8 +276,10 @@ export class AuthService {
 
     const accessSecret = this.config.getOrThrow<string>('JWT_ACCESS_SECRET');
     const refreshSecret = this.config.getOrThrow<string>('JWT_REFRESH_SECRET');
-    const accessExpiresIn = (this.config.get<string>('JWT_ACCESS_EXPIRES_IN') ?? '15m') as JwtSignOptions['expiresIn'];
-    const refreshExpiresIn = (this.config.get<string>('JWT_REFRESH_EXPIRES_IN') ?? '7d') as JwtSignOptions['expiresIn'];
+    const accessExpiresIn = (this.config.get<string>('JWT_ACCESS_EXPIRES_IN') ??
+      '15m') as JwtSignOptions['expiresIn'];
+    const refreshExpiresIn = (this.config.get<string>('JWT_REFRESH_EXPIRES_IN') ??
+      '7d') as JwtSignOptions['expiresIn'];
 
     const accessToken = await this.jwt.signAsync(accessPayload, {
       secret: accessSecret,
@@ -207,6 +292,7 @@ export class AuthService {
 
     return {
       sessionId,
+      familyId,
       accessToken,
       refreshToken,
       refreshExpiresAt: this.expiresAtFromNow(String(refreshExpiresIn)),
